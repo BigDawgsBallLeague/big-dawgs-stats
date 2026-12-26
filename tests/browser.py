@@ -6,6 +6,7 @@ players=[dict(id=i,name=f'Example Player {i}',active=True,jersey_number=i) for i
 games=[dict(id='game',completed=True,game_number=1,game_date='2027-01-03')]
 stats=[dict(game_id='game',player_id=i,team='Black' if i<=5 else 'White',one_pm=i,one_pa=i,two_pm=2,two_pa=3,rebounds=i,assists=1,steals=0,blocks=0,turnovers=0) for i in range(1,11)]
 sent=[]
+removed=[]
 admin=False
 def mock(r):
     path=r.request.url.split('?')[0].split('/')[-1]
@@ -17,6 +18,14 @@ def mock(r):
         token=encode(dict(alg='HS256'))+'.'+encode(dict(exp=int(time.time())+3600,sub='test'))+'.YWJj'
         r.fulfill(json=dict(access_token=token,refresh_token='fixture',expires_in=3600,token_type='bearer',user=dict(id='test')))
         return
+    if path=='bd_removed_games':
+        r.fulfill(json=removed)
+        return
+    if path=='bd_remove_game':
+        if r.request.post_data_json['removed']:
+            removed.append(games.pop())
+        else:
+            games.append(removed.pop())
     if path.startswith('bd_') and path not in ['bd_commissioner','bd_awards']:
         sent.append((path,r.request.post_data_json))
         r.fulfill(status=204)
@@ -110,3 +119,23 @@ with sync_playwright() as p:
     assert sent[-1][0]=='bd_approve'
     assert not errors,errors
     print('Management checks passed')
+    t.click('summary:text("Correct a published game")')
+    t.select_option('#correct','game')
+    t.once('dialog',lambda d:d.dismiss())
+    t.click('[data-remove]')
+    assert not removed
+    t.once('dialog',lambda d:d.accept())
+    t.click('[data-remove]')
+    t.wait_for_selector('[data-remove]',state='hidden')
+    t.goto(url+'#leaderboard')
+    t.wait_for_selector('#page .empty')
+    t.goto(url+'#admin')
+    t.click('summary:text("Deleted games")')
+    t.click('#listDeleted')
+    t.once('dialog',lambda d:d.accept())
+    t.click('[data-restore]')
+    t.wait_for_selector('[data-restore]',state='hidden')
+    t.goto(url+'#leaderboard')
+    t.wait_for_selector('.board')
+    assert not errors and not removed
+    print('Removal and restoration passed')

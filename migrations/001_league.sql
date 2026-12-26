@@ -1,15 +1,60 @@
 -- Run once after reviewing README and taking a backup. All changes roll back on error.
 begin;
+set local lock_timeout='5s';
+-- Abort before modifying a mismatched database.
+do $$
+declare t text; r text; c record;
+begin
+ if (select prorettype from pg_proc where oid='public.is_league_admin()'::regprocedure)
+ is distinct from 'boolean'::regtype then raise exception 'Expected boolean is_league_admin()'; end if;
+ if exists(select from pg_roles where rolname in ('anon','authenticated') and (rolsuper or rolbypassrls))
+ then raise exception 'Unsafe API role'; end if;
+ for c in select * from (values
+ ('games','id','uuid'),('games','game_date','date'),('games','completed','bool'),
+ ('games','game_number','int2 int4 int8'),('players','id','uuid int2 int4 int8'),
+ ('players','name','text varchar'),('players','active','bool'),('players','jersey_number','int2 int4 int8'),
+ ('player_stats','game_id','uuid'),('player_stats','team','text varchar')
+ ) v(tbl,col,types)
+ union all select 'player_stats',k,'int2 int4 int8' from unnest(array[
+ 'one_pm','one_pa','two_pm','two_pa','rebounds','assists','steals','blocks','turnovers']) k
+ loop
+ if not exists(select from pg_attribute a join pg_type p on p.oid=a.atttypid
+ where a.attrelid=('public.'||c.tbl)::regclass and a.attname=c.col and not a.attisdropped
+ and p.typname=any(string_to_array(c.types,' '))) then
+ raise exception 'Check column %.% (expected %)',c.tbl,c.col,c.types; end if;
+ end loop;
+ if (select atttypid from pg_attribute where attrelid='public.players'::regclass and attname='id')
+ is distinct from (select atttypid from pg_attribute where attrelid='public.player_stats'::regclass and attname='player_id')
+ then raise exception 'Player ID types must match'; end if;
+ if not exists(select from pg_attribute where attrelid='public.players'::regclass and attname='id'
+ and (atthasdef or attidentity<>'')) then raise exception 'Player ID needs a default'; end if;
+ foreach t in array array['players','games','player_stats'] loop
+ if not (select relrowsecurity from pg_class where oid=('public.'||t)::regclass)
+ then raise exception 'Review and enable RLS on % before migration',t; end if;
+ -- Clients use gated RPCs for writes after cutover.
+ execute format('revoke insert,update,delete,truncate,trigger,references on public.%I from public,anon,authenticated',t);
+ foreach r in array array['anon','authenticated'] loop
+ if has_any_column_privilege(r,'public.'||t,'INSERT,UPDATE') or
+ has_table_privilege(r,'public.'||t,'DELETE,TRUNCATE') then
+ raise exception 'Check inherited or column write grants for % on %',r,t; end if;
+ end loop;
+ end loop;
+end $$;
+alter table public.games add column bd_removed_at timestamptz;
+create policy bd_visible_games on public.games as restrictive for select to anon,authenticated
+using(completed and bd_removed_at is null);
+create policy bd_visible_stats on public.player_stats as restrictive for select to anon,authenticated
+using(exists(select from public.games g where g.id=player_stats.game_id and g.completed and g.bd_removed_at is null));
 alter table public.players add column bd_photo text;
 create table public.bd_commissioners(user_id uuid primary key references auth.users(id));
 alter table public.bd_commissioners enable row level security;
-revoke all on public.bd_commissioners from anon, authenticated;
+revoke all on public.bd_commissioners from public, anon, authenticated;
 create table public.bd_awards(
  period text not null, title text not null, player_id text not null,
  reason text not null, approved_at timestamptz not null default now(),
  primary key(period,title));
 alter table public.bd_awards enable row level security;
-revoke all on public.bd_awards from anon, authenticated;
+revoke all on public.bd_awards from public, anon, authenticated;
 grant select on public.bd_awards to anon, authenticated;
 create policy published_awards on public.bd_awards for select to anon, authenticated using(true);
 
@@ -101,7 +146,26 @@ begin
  on conflict(period,title) do update set player_id=excluded.player_id,reason=excluded.reason,approved_at=now();
 end $$;
 
+create function public.bd_remove_game(gid uuid,removed boolean) returns void
+language plpgsql security definer set search_path='' as $$
+begin
+ if auth.uid() is null or public.is_league_admin() is not true then raise exception 'Admin required'; end if;
+ update public.games set completed=not removed,
+ bd_removed_at=case when removed then now() else null end
+ where id=gid and ((removed and completed and bd_removed_at is null)
+ or (not removed and not completed and bd_removed_at is not null));
+ if not found then raise exception 'Game missing or state changed'; end if;
+end $$;
+
+create function public.bd_removed_games() returns table(id uuid,game_date date,game_number bigint)
+language plpgsql security definer set search_path='' as $$
+begin
+ if auth.uid() is null or public.is_league_admin() is not true then raise exception 'Admin required'; end if;
+ return query select g.id,g.game_date,g.game_number::bigint from public.games g
+ where g.bd_removed_at is not null and not g.completed order by g.bd_removed_at desc;
+end $$;
+
 revoke execute on function public.bd_lines(uuid,jsonb,boolean) from public,anon,authenticated;
-revoke execute on function public.bd_player,public.bd_publish,public.bd_correct,public.bd_commissioner,public.bd_approve from public,anon;
-grant execute on function public.bd_player,public.bd_publish,public.bd_correct,public.bd_commissioner,public.bd_approve to authenticated;
+revoke execute on function public.bd_removed_games,public.bd_remove_game,public.bd_player,public.bd_publish,public.bd_correct,public.bd_commissioner,public.bd_approve from public,anon;
+grant execute on function public.bd_removed_games,public.bd_remove_game,public.bd_player,public.bd_publish,public.bd_correct,public.bd_commissioner,public.bd_approve to authenticated;
 commit;

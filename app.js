@@ -690,6 +690,7 @@ function office() {
       )
       .join("")}</details>
 <details class="card"><summary>Correct a published game</summary><select id="correct" aria-label="Game"><option value="">Choose game</option>${all.map((g) => `<option value="${g.id}">${date(g.game_date)} · Game ${g.game_number}</option>`).join("")}</select><div id="editor"></div></details>
+<details class="card"><summary>Deleted games</summary><button id="listDeleted">Show deleted games</button><div id="deleted"></div></details>
 <details class="card"><summary>Review awards</summary>${filter(awardMonth, "awardPeriod")}<p>Requires two eligible players and a unique positive lead. Approval is manual. Review again after corrections.</p><div id="review"></div></details>`;
   review();
 }
@@ -717,6 +718,56 @@ ${
     })
     .join("");
 }
+$("management").onclick = (e) => {
+  const { remove, restore } = e.target.dataset;
+  if (
+    !authorized ||
+    busy ||
+    (!remove && !restore && e.target.id !== "listDeleted")
+  )
+    return;
+  run(async () => {
+    busy = true;
+    try {
+      if (!remove && !restore) {
+        const rows = check(await db.rpc("bd_removed_games"));
+        if (authorized)
+          $("deleted").innerHTML =
+            rows
+              .map(
+                (g) =>
+                  `<p>${date(g.game_date)} · Game ${esc(g.game_number)} <button data-restore="${esc(g.id)}">Restore</button></p>`,
+              )
+              .join("") || empty("No deleted games.");
+        return;
+      }
+      const label = remove
+        ? $("correct").selectedOptions[0].text
+        : e.target.parentElement.innerText;
+      if (
+        !confirm(
+          (remove
+            ? "Remove from published results and statistics? "
+            : "Restore to published results and statistics? ") + label,
+        )
+      )
+        return;
+      check(
+        await db.rpc("bd_remove_game", {
+          gid: remove || restore,
+          removed: !!remove,
+        }),
+      );
+      await load();
+      $("status").textContent =
+        "Game " +
+        (remove ? "deleted" : "restored") +
+        ". Review published awards.";
+    } finally {
+      busy = false;
+    }
+  });
+};
 $("management").onchange = (e) => {
   if (e.target.id === "awardPeriod") {
     awardMonth = e.target.value;
@@ -726,7 +777,7 @@ $("management").onchange = (e) => {
   if (e.target.id !== "correct") return;
   const g = all.find((g) => g.id === e.target.value);
   $("editor").innerHTML = g
-    ? `<form data-game="${g.id}">${scroll(`<table><tr><th>Player</th>${fields.map((k) => `<th>${k}</th>`).join("")}</tr>${g.rows.map((r, i) => `<tr><td>${esc(name(r.player_id))}</td>${fields.map((k) => `<td><input type="number" min="0" required name="${i}_${k}" value="${r[k]}"></td>`).join("")}</tr>`).join("")}</table>`)}<button>Save corrections</button></form>`
+    ? `<form data-game="${g.id}">${scroll(`<table><tr><th>Player</th>${fields.map((k) => `<th>${k}</th>`).join("")}</tr>${g.rows.map((r, i) => `<tr><td>${esc(name(r.player_id))}</td>${fields.map((k) => `<td><input type="number" min="0" required name="${i}_${k}" value="${r[k]}"></td>`).join("")}</tr>`).join("")}</table>`)}<button>Save corrections</button> <button type="button" data-remove="${g.id}">Delete game</button></form>`
     : "";
 };
 async function photo(file) {
