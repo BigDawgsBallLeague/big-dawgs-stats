@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="480" viewBox="0 0 800 480">
+<defs>
+<radialGradient id="ball" cx=".27" cy=".18" r=".84"><stop stop-color="#ff8590"/><stop offset=".24" stop-color="#e13e54"/><stop offset=".55" stop-color="#9e1332"/><stop offset=".8" stop-color="#44091a"/><stop offset=".96" stop-color="#130910"/><stop offset="1" stop-color="#840c2b"/></radialGradient>
+<pattern id="grain" width="6" height="5" patternUnits="userSpaceOnUse"><circle r="2.4" cx="3" cy="2.5" fill="#180712" opacity=".36"/><path d="M1 2Q3 -1 5 2" fill="none" stroke="white" opacity=".27"/></pattern>
+<pattern id="stripe" width="15" height="20" patternTransform="rotate(36)" patternUnits="userSpaceOnUse"><path stroke="white" opacity=".17" d="M0 0V20"/></pattern>
+</defs>
+<path fill="url(#stripe)" d="M0 480 350 0H800V480Z"/>
+<g fill="none" stroke="#ff99ab" opacity=".45"><circle cx="520" cy="238" r="300"/><circle cx="520" cy="238" r="310"/><path d="M50 480 400 0M595 480 945 0"/></g>
+<g transform="translate(519 262) rotate(-32)">
+<circle r="253" fill="url(#ball)"/><circle r="253" fill="url(#grain)"/>
+<g fill="none" stroke="#180b12" stroke-width="12"><path d="M-252 0Q-60 -100 252 0M0 -252Q-148 -78 0 252M-196 -158C-118 -174 -83 151 -185 171M202 -151C28 -168 -15 155 180 176"/></g>
+</g></svg>
