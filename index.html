@@ -55,7 +55,8 @@
           <button id="logout">Sign out</button>
         </div>
         <form id="login" class="card">
-          <h2>Administrator sign in</h2>
+          <p>Use your official league account.</p>
+          <h2>Sign in to try scorekeeping</h2>
           <label
             >Email<input
               required
@@ -69,6 +70,31 @@
               id="pw"
               autocomplete="current-password" /></label
           ><button class="primary">Sign in</button>
+        </form>
+        <button id="recover" type="button" hidden>Email me a reset link</button>
+        <form id="resetForm" hidden class="card">
+          <h2>Choose a new password</h2>
+          <p id="account"></p>
+          <label
+            >New password
+            <input
+              id="newPassword"
+              type="password"
+              required
+              minlength="8"
+              autocomplete="new-password"
+          /></label>
+          <label
+            >Confirm password
+            <input
+              id="confirmPassword"
+              type="password"
+              required
+              minlength="8"
+              autocomplete="new-password"
+          /></label>
+          <button class="primary">Save password</button>
+          <p id="resetMessage" role="status"></p>
         </form>
         <div id="office" hidden>
           <div id="setup" class="card">

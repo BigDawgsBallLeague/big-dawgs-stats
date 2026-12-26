@@ -113,6 +113,56 @@ const actions = [
   ["BLK", ["blocks"]],
   ["TO", ["turnovers"]],
 ];
+// Only used while the original schema is still serving this site. Never
+// fall back on RPC errors. Reuse a draft id without overwriting a final game.
+async function publishOriginal(game) {
+  const pending = {
+    id: game.id,
+    game_date: game.date,
+    game_number: game.num,
+    completed: false,
+  };
+  const insert = await db.from("games").insert(pending);
+  if (insert.error?.code === "23505") {
+    const old = check(
+      await db.from("games").select("*").eq("id", game.id).maybeSingle(),
+    );
+    if (
+      !old ||
+      old.completed ||
+      old.game_date !== game.date ||
+      old.game_number !== game.num
+    )
+      throw Error("Game already exists. Check Game History before retrying.");
+  } else check(insert);
+  const lines = game.rows.map((r) => ({ ...r, game_id: game.id }));
+  const saved = await db.from("player_stats").insert(lines);
+  if (saved.error?.code === "23505") {
+    const existing = check(
+      await db.from("player_stats").select("*").eq("game_id", game.id),
+    );
+    if (
+      existing.length !== lines.length ||
+      !lines.every((row) =>
+        existing.some((other) =>
+          Object.keys(row).every((k) => row[k] === other[k]),
+        ),
+      )
+    )
+      throw Error(
+        "Saved box score differs. Keep your draft and contact the commissioner.",
+      );
+  } else check(saved);
+  check(
+    await db
+      .from("games")
+      .update({ completed: true })
+      .eq("id", game.id)
+      .eq("completed", false)
+      .select("id")
+      .single(),
+  );
+}
 function live() {
   $("setup").hidden = !!draft;
   $("admin").classList.toggle("playing", !!draft && authorized);
@@ -227,14 +277,16 @@ function live() {
         return;
       busy = true;
       try {
-        check(
-          await db.rpc("bd_publish", {
-            gid: draft.id,
-            played: draft.date,
-            number_in_day: draft.num,
-            lines: draft.rows,
-          }),
-        );
+        if (legacy) await publishOriginal(draft);
+        else
+          check(
+            await db.rpc("bd_publish", {
+              gid: draft.id,
+              played: draft.date,
+              number_in_day: draft.num,
+              lines: draft.rows,
+            }),
+          );
         draft = null;
         save();
         live();
@@ -499,6 +551,19 @@ function profile(p, pool) {
       : empty("No published records."))
   );
 }
+function directory() {
+  if (!players.length)
+    return empty(loaded ? "No players available." : "Loading roster…");
+  const cards = players.map(
+    (p) =>
+      `<a class="card roster-card" href="${link(p.id)}">${avatar(p)}<strong>#${esc(p.jersey_number)}</strong><h3>${esc(p.name)}</h3></a>`,
+  );
+  if (players.length === 14)
+    cards.push(
+      `<article class="card"><small>Player 15</small><h3>TBD</h3>${authorized && !legacy ? '<a href="#admin/tbd" class="primary">Edit</a>' : ""}</article>`,
+    );
+  return grid(cards);
+}
 function render() {
   const [route = "home", id] = location.hash.slice(1).split("/"),
     key = route || "home";
@@ -519,12 +584,7 @@ function render() {
   if (key === "leaderboard") body = leaderboard(pool);
   else if (key === "players") {
     const p = player(id);
-    body = p
-      ? profile(p, pool)
-      : grid(
-          players.map((p) => `<article class="card">${person(p.id)}</article>`),
-        ) || "";
-    if (!players.length) body = empty("No players available.");
+    body = p ? profile(p, pool) : directory();
   } else if (key === "games")
     body =
       all
@@ -575,6 +635,7 @@ $("page").onclick = (e) => {
     if (el) el.scrollLeft = x;
   }
 };
+let legacy = false;
 let signed = false,
   awardMonth = "";
 async function pages(factory) {
@@ -609,11 +670,11 @@ async function load() {
   players = ps;
   games = gs;
 
-  awards = aw.data;
+  awards = aw.error?.code === "PGRST205" ? [] : aw.data;
   all = published(gs, rs);
   loaded = true;
   $("status").textContent =
-    signed && !authorized
+    !recoveryUser && signed && !authorized
       ? "This account has no league administrator access."
       : "";
   render();
@@ -622,9 +683,11 @@ async function auth() {
   const s = check(await db.auth.getSession());
   signed = !!s.session;
   authorized = signed && check(await db.rpc("is_league_admin")) === true;
-  commissioner = authorized && (await db.rpc("bd_commissioner")).data === true;
+  const role = authorized ? await db.rpc("bd_commissioner") : null;
+  legacy = role?.error?.code === "PGRST202";
+  commissioner = role?.data === true;
   render();
-  if (signed && !authorized)
+  if (!recoveryUser && signed && !authorized)
     $("status").textContent =
       "This account has no league administrator access.";
 }
@@ -652,7 +715,57 @@ $("logout").onclick = () =>
     render();
     $("status").textContent = "";
   });
+let recoveryUser = null;
+$("recover").onclick = () =>
+  run(async () => {
+    if (!$("email").reportValidity()) return;
+    $("recover").disabled = true;
+    try {
+      check(
+        await db.auth.resetPasswordForEmail($("email").value.trim(), {
+          redirectTo: location.origin + "/",
+        }),
+      );
+      $("status").textContent =
+        "Check your email for a reset link. Open it in Safari.";
+    } finally {
+      $("recover").disabled = false;
+    }
+  });
+$("resetForm").onsubmit = (e) => {
+  e.preventDefault();
+  run(async () => {
+    const message = $("resetMessage");
+    if ($("newPassword").value !== $("confirmPassword").value) {
+      message.textContent = "The passwords don’t match.";
+      return;
+    }
+    const save = $("resetForm").querySelector("button");
+    save.disabled = true;
+    try {
+      const { user } = check(await db.auth.getUser());
+      if (!user || user.id !== recoveryUser)
+        throw Error("Please request a fresh reset link.");
+      check(await db.auth.updateUser({ password: $("newPassword").value }));
+      $("resetForm").reset();
+      recoveryUser = null;
+      await auth();
+      $("status").textContent = "Password saved. You’re signed in.";
+    } catch (err) {
+      message.textContent = err.message;
+    } finally {
+      save.disabled = false;
+    }
+  });
+};
 function office() {
+  $("recover").hidden = signed || !!recoveryUser;
+  $("resetForm").hidden = !recoveryUser;
+  if (recoveryUser) {
+    $("logout").hidden = false;
+    $("office").hidden = $("login").hidden = true;
+    return;
+  }
   $("logout").hidden = !signed;
   $("login").hidden = signed;
   $("office").hidden = !authorized || !loaded;
@@ -676,6 +789,11 @@ function office() {
     )
     .join("");
   live();
+  if (legacy) {
+    $("management").innerHTML =
+      '<div class="card">Scorekeeping is available. Finish the database upgrade to manage players, edit games and approve awards.</div>';
+    return;
+  }
   $("management").innerHTML =
     `<details class="card"><summary>Manage players</summary>${[null, ...players]
       .map(
@@ -693,6 +811,13 @@ function office() {
 <details class="card"><summary>Deleted games</summary><button id="listDeleted">Show deleted games</button><div id="deleted"></div></details>
 <details class="card"><summary>Review awards</summary>${filter(awardMonth, "awardPeriod")}<p>Requires two eligible players and a unique positive lead. Approval is manual. Review again after corrections.</p><div id="review"></div></details>`;
   review();
+  if (location.hash === "#admin/tbd" && players.length === 14) {
+    const form = document.querySelector(".playerForm");
+    form.closest("details").open = true;
+    form.querySelector("h3").textContent = "Player 15 · TBD";
+    form.elements.display.placeholder = "Player name";
+    requestAnimationFrame(() => form.scrollIntoView({ block: "start" }));
+  }
 }
 $("roster").onchange = (e) => {
   for (const input of document.querySelectorAll("[data-team]"))
@@ -841,6 +966,14 @@ $("management").onsubmit = (e) => {
           }),
         );
       } else {
+        if (
+          players.some(
+            (p) =>
+              String(p.id) !== id &&
+              p.jersey_number === Number(data.get("jersey")),
+          )
+        )
+          throw Error("That jersey number is taken. Choose another.");
         const file = data.get("photo");
         check(
           await db.rpc("bd_player", {
@@ -853,6 +986,12 @@ $("management").onsubmit = (e) => {
         );
       }
       await load();
+      if (
+        location.hash === "#admin/tbd" &&
+        !id &&
+        form.classList.contains("playerForm")
+      )
+        location.hash = "players";
       $("status").textContent = "Saved";
     } finally {
       busy = false;
@@ -867,8 +1006,17 @@ run(async () => {
       await import("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.121.0/+esm")
     ).createClient,
   );
-  db.auth.onAuthStateChange((event) => {
+  db.auth.onAuthStateChange((event, session) => {
+    if (event === "PASSWORD_RECOVERY" && session?.user) {
+      recoveryUser = session.user.id;
+      $("account").textContent = session.user.email;
+      history.replaceState(null, "", location.pathname + "#admin");
+      render();
+      window.scrollTo(0, 0);
+    }
     if (event === "SIGNED_OUT") {
+      recoveryUser = null;
+      $("resetForm").reset();
       authorized = commissioner = signed = false;
       render();
     }

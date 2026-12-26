@@ -563,3 +563,32 @@ button:disabled {
 .team button.sel {
   outline: 2px solid white;
 }
+.roster-card {
+  background: linear-gradient(140deg, #580d23, #1a151c 75%);
+  border-top: 3px solid var(--red);
+}
+.roster-card strong {
+  font-size: 40px;
+  margin: 0 0 12px;
+}
+.roster-card h3 {
+  margin: 0;
+  line-height: 1.3;
+}
+
+.roster-card .avatar {
+  float: right;
+  width: 38px;
+  height: 38px;
+  font-size: 16px;
+}
+.roster-card .avatar i {
+  display: none;
+}
+.roster-card strong {
+  font-size: 32px;
+  line-height: 38px;
+}
+.roster-card h3 {
+  clear: both;
+}

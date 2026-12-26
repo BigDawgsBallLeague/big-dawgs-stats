@@ -6,11 +6,22 @@ def pid(i):return f'10000000-0000-0000-0000-{i:012d}'
 players=[dict(id=pid(i),name=f'Example Player {i}',active=True,jersey_number=i) for i in range(1,11)]
 games=[dict(id='game',completed=True,game_number=1,game_date='2027-01-03')]
 stats=[dict(game_id='game',player_id=pid(i),team='Black' if i<=5 else 'White',one_pm=i,one_pa=i,two_pm=2,two_pa=3,rebounds=i,assists=1,steals=0,blocks=0,turnovers=0) for i in range(1,11)]
+legacy=bool(os.getenv("BD_ORIGINAL_SCHEMA"))
 sent=[]
 removed=[]
 admin=False
 def mock(r):
     path=r.request.url.split('?')[0].split('/')[-1]
+    if legacy:
+        if path in ('bd_commissioner','bd_awards'):
+            r.fulfill(status=404,json={'code':'PGRST202' if path=='bd_commissioner' else 'PGRST205','message':'missing'})
+            return
+        if path in ('games','player_stats') and r.request.method in ('POST','PATCH'):
+            sent.append((path,r.request.post_data_json))
+            if r.request.method=='PATCH':
+                r.fulfill(json={'id':sent[0][1]['id']})
+            else:r.fulfill(status=201)
+            return
     if path=='logout':
         r.fulfill(json={})
         return
@@ -96,6 +107,14 @@ with sync_playwright() as p:
     t.once('dialog',lambda d:d.accept())
     t.click('#finish')
     t.wait_for_selector('#start')
+    if legacy:
+        assert [call[0] for call in sent]==['games','player_stats','games']
+        assert not sent[0][1]['completed'] and len(sent[1][1])==10
+        assert sent[2][1]=={'completed':True}
+        assert not errors,errors
+        print('Original schema publishing passed')
+        b.close()
+        raise SystemExit(0)
     assert len(sent)==1 and sent[0][0]=='bd_publish'
     row=sent[0][1]['lines'][0]
     assert [row[k] for k in ['one_pm','one_pa','two_pm','two_pa','turnovers']]==[1,2,1,2,0]
