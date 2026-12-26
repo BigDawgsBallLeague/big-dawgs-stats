@@ -654,7 +654,7 @@ async function load() {
   all = published(gs, rs);
   loaded = true;
   $("status").textContent =
-    signed && !authorized
+    !recoveryUser && signed && !authorized
       ? "This account has no league administrator access."
       : "";
   render();
@@ -665,7 +665,7 @@ async function auth() {
   authorized = signed && check(await db.rpc("is_league_admin")) === true;
   commissioner = authorized && (await db.rpc("bd_commissioner")).data === true;
   render();
-  if (signed && !authorized)
+  if (!recoveryUser && signed && !authorized)
     $("status").textContent =
       "This account has no league administrator access.";
 }
@@ -693,7 +693,44 @@ $("logout").onclick = () =>
     render();
     $("status").textContent = "";
   });
+let recoveryUser = null;
+$("recover").onclick=()=>run(async()=>{
+  if(!$("email").reportValidity())return;
+  $("recover").disabled=true;
+  try {
+    check(await db.auth.resetPasswordForEmail($("email").value.trim(),{redirectTo:location.origin+"/"}));
+    $("status").textContent="Check your email for a reset link. Open it in Safari.";
+  } finally { $("recover").disabled=false; }
+});
+$("resetForm").onsubmit=e=>{
+  e.preventDefault();
+  run(async()=>{
+    const message=$("resetMessage");
+    if($("newPassword").value!==$("confirmPassword").value){
+      message.textContent="The passwords don’t match.";return;
+    }
+    const save=$("resetForm").querySelector("button");
+    save.disabled=true;
+    try {
+      const {user}=check(await db.auth.getUser());
+      if(!user || user.id!==recoveryUser)throw Error("Please request a fresh reset link.");
+      check(await db.auth.updateUser({password:$("newPassword").value}));
+      $("resetForm").reset();
+      recoveryUser=null;
+      await auth();
+      $("status").textContent="Password saved. You’re signed in.";
+    } catch(err){ message.textContent=err.message; }
+    finally {save.disabled=false;}
+  });
+};
 function office() {
+  $("recover").hidden=signed||!!recoveryUser;
+  $("resetForm").hidden=!recoveryUser;
+  if(recoveryUser){
+    $("logout").hidden=false;
+    $("office").hidden=$("login").hidden=true;
+    return;
+  }
   $("logout").hidden = !signed;
   $("login").hidden = signed;
   $("office").hidden = !authorized || !loaded;
@@ -908,8 +945,16 @@ run(async () => {
       await import("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.121.0/+esm")
     ).createClient,
   );
-  db.auth.onAuthStateChange((event) => {
+  db.auth.onAuthStateChange((event,session) => {
+    if(event==="PASSWORD_RECOVERY" && session?.user){
+      recoveryUser=session.user.id;
+      $("account").textContent=session.user.email;
+      history.replaceState(null,"",location.pathname+"#admin");
+      render();
+      window.scrollTo(0,0);
+    }
     if (event === "SIGNED_OUT") {
+      recoveryUser=null; $("resetForm").reset();
       authorized = commissioner = signed = false;
       render();
     }
