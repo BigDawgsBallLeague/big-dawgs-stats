@@ -518,6 +518,32 @@ function profile(p, pool) {
       : empty("No published records."))
   );
 }
+// The preview reads the two public roster fields without a user session.
+// Keep production identities out of staging score sheets and admin forms.
+let publicRoster;
+async function readRoster(){
+  publicRoster = null;
+  try {
+    const response = await fetch("https://fxmuwlkkhcqmzsuuiwiu.supabase.co/rest/v1/players?select=name,jersey_number&order=jersey_number.asc", {
+      headers: {apikey:"sb_publishable_XACYQln__PGmxZQUVA064w_ZtHlqziQ"}, credentials:"omit", redirect:"error", signal:AbortSignal.timeout(10000)
+    });
+    if (!response.ok) throw Error();
+    const data = await response.json();
+    if(!Array.isArray(data)) throw Error();
+    publicRoster=data;
+  } catch {
+    publicRoster=false;
+  }
+  if(location.hash==="#players")render();
+}
+function directory(){
+  if(publicRoster===undefined)readRoster();
+  const cards=publicRoster===null ? empty("Loading league roster…")
+    : publicRoster===false ? '<div class="empty">Couldn’t load the league roster. <button id="retryRoster">Try again</button></div>'
+    : !publicRoster.length ? empty("No players on the league roster yet.")
+    : grid(publicRoster.map(p=>`<article class="card roster-card"><strong>#${esc(p.jersey_number)}</strong><h3>${esc(p.name)}</h3></article>`));
+  return cards + (players.length ? `<details><summary>Test player profiles</summary><p>Practice stats stay separate from the league roster.</p>${grid(players.map(p=>`<article class="card">${person(p.id)}</article>`))}</details>` : "");
+}
 function render() {
   const [route = "home", id] = location.hash.slice(1).split("/"),
     key = route || "home";
@@ -538,12 +564,7 @@ function render() {
   if (key === "leaderboard") body = leaderboard(pool);
   else if (key === "players") {
     const p = player(id);
-    body = p
-      ? profile(p, pool)
-      : grid(
-          players.map((p) => `<article class="card">${person(p.id)}</article>`),
-        ) || "";
-    if (!players.length) body = empty("No players available.");
+    body = p ? profile(p,pool) : directory();
   } else if (key === "games")
     body =
       all
@@ -581,6 +602,7 @@ $("page").onchange = (e) => {
   }
 };
 $("page").onclick = (e) => {
+  if(e.target.id==="retryRoster"){readRoster(); render(); return;}
   const { avg, sort: k } = e.target.dataset;
   if (avg || k) {
     const x = document.querySelector(".scroll")?.scrollLeft || 0;
