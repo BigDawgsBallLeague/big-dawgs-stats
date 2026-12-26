@@ -1,10 +1,11 @@
 """Run against a local static server. All Supabase calls use fixtures."""
 from playwright.sync_api import sync_playwright
-import json,time,base64
-url='http://127.0.0.1:8137/'
-players=[dict(id=i,name=f'Example Player {i}',active=True,jersey_number=i) for i in range(1,11)]
+import json,time,base64,os
+url='http://127.0.0.1:'+str(int(os.getenv('BD_PORT','8137')))+'/'
+def pid(i):return f'10000000-0000-0000-0000-{i:012d}'
+players=[dict(id=pid(i),name=f'Example Player {i}',active=True,jersey_number=i) for i in range(1,11)]
 games=[dict(id='game',completed=True,game_number=1,game_date='2027-01-03')]
-stats=[dict(game_id='game',player_id=i,team='Black' if i<=5 else 'White',one_pm=i,one_pa=i,two_pm=2,two_pa=3,rebounds=i,assists=1,steals=0,blocks=0,turnovers=0) for i in range(1,11)]
+stats=[dict(game_id='game',player_id=pid(i),team='Black' if i<=5 else 'White',one_pm=i,one_pa=i,two_pm=2,two_pa=3,rebounds=i,assists=1,steals=0,blocks=0,turnovers=0) for i in range(1,11)]
 sent=[]
 removed=[]
 admin=False
@@ -18,6 +19,9 @@ def mock(r):
         token=encode(dict(alg='HS256'))+'.'+encode(dict(exp=int(time.time())+3600,sub='test'))+'.YWJj'
         r.fulfill(json=dict(access_token=token,refresh_token='fixture',expires_in=3600,token_type='bearer',user=dict(id='test')))
         return
+    if path=='bd_publish':
+        games[0]['id']=r.request.post_data_json['gid']
+        for row in stats: row['game_id']=games[0]['id']
     if path=='bd_removed_games':
         r.fulfill(json=removed)
         return
@@ -44,12 +48,12 @@ with sync_playwright() as p:
     assert t.locator('.leader .person').count()>0
     for width,height in [(390,844),(768,1024),(1440,900)]:
         t.set_viewport_size(dict(width=width,height=height))
-        for route in ['home','leaderboard','games','players','players/1','awards','admin']:
+        for route in ['home','leaderboard','games','players','players/'+pid(1),'awards','admin']:
             t.goto(url+'#'+route)
             t.wait_for_timeout(90)
             assert t.evaluate('document.documentElement.scrollWidth<=innerWidth'),(width,route)
             if route=='home': t.screenshot(path=f'/tmp/home{width}.png')
-    t.goto(url+'#players/1')
+    t.goto(url+'#players/'+pid(1))
     t.select_option('#trendKey','REB')
     assert t.text_content('.chart b')=='1'
     t.goto(url+'#leaderboard')
@@ -73,8 +77,9 @@ with sync_playwright() as p:
     t.wait_for_selector('#start')
     for i in range(1,11):
         team='Black' if i<=5 else 'White'
-        t.check(f'[data-team={team}][value="{i}"]')
-    assert t.is_disabled('[data-team=White][value="1"]')
+        t.check(f'[data-team={team}][value="{pid(i)}"]')
+    assert t.is_disabled(f'[data-team=White][value="{pid(1)}"]')
+    t.fill('#date','2027-02-07')
     t.click('#start')
     assert t.inner_text('#clock')=='12:00'
     t.click('#clockstart')
@@ -97,13 +102,13 @@ with sync_playwright() as p:
     assert not errors,errors
     print('Browser checks passed')
     t.click('summary:text("Manage players")')
-    form=t.locator('form[data-id="1"]')
+    form=t.locator(f'form[data-id="{pid(1)}"]')
     form.locator('[name=photo]').set_input_files('/tmp/home390.png')
     form.locator('button').click()
-    t.wait_for_selector('form[data-id="1"] button',state='hidden')
+    t.wait_for_selector(f'form[data-id="{pid(1)}"] button',state='hidden')
     assert sent[-1][1]['picture'].startswith('data:image/jpeg;base64,')
     t.click('summary:text("Correct a published game")')
-    t.select_option('#correct','game')
+    t.select_option('#correct',sent[0][1]['gid'])
     t.fill('[name="0_rebounds"]','8')
     t.once('dialog',lambda d:d.accept())
     t.click('#editor button')
@@ -111,7 +116,7 @@ with sync_playwright() as p:
     assert sent[-1][1]['lines'][0]['rebounds']==8
     t.click('summary:text("Review awards")')
     decision=t.locator('[data-title="Season MVP"]')
-    decision.locator('select').select_option('1')
+    decision.locator('select').select_option(pid(1))
     decision.locator('input').fill('Fixture decision')
     t.once('dialog',lambda d:d.accept())
     decision.locator('button').click()
@@ -120,7 +125,7 @@ with sync_playwright() as p:
     assert not errors,errors
     print('Management checks passed')
     t.click('summary:text("Correct a published game")')
-    t.select_option('#correct','game')
+    t.select_option('#correct',sent[0][1]['gid'])
     t.once('dialog',lambda d:d.dismiss())
     t.click('[data-remove]')
     assert not removed
@@ -139,3 +144,5 @@ with sync_playwright() as p:
     t.wait_for_selector('.board')
     assert not errors and not removed
     print('Removal and restoration passed')
+    if os.getenv('BD_CAPTURE'):
+        with open(os.environ['BD_CAPTURE'],'x') as f:json.dump(sent,f)

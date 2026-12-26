@@ -1,17 +1,36 @@
--- Run once after reviewing README and taking a backup. All changes roll back on error.
+-- Big Dawgs Ball League | complete one-time migration for the original four-table schema.
+-- First run preflight.sql, inspect all warnings, back up, and test on an isolated clone.
+-- Confirm is_league_admin() uses auth.uid() and protected public.league_admins membership.
+-- Existing RLS policies remain. Client writes switch to gated RPCs; pause old clients.
+-- Membership edits require a trusted database operator. No user is promoted automatically.
+-- After successful migration only, separately designate an existing administrator:
+-- Use migrations/commissioner.sql separately after verifying the administrator UID.
 begin;
 set local lock_timeout='5s';
 -- Abort before modifying a mismatched database.
 do $$
 declare t text; r text; c record;
 begin
+ if current_user <> 'postgres' then raise exception 'Run as postgres in the Supabase SQL Editor'; end if;
+ if not exists(select from pg_proc where oid='public.is_league_admin()'::regprocedure
+ and prosecdef and proowner='postgres'::regrole and 'search_path=""' = any(proconfig))
+ or has_function_privilege('anon','public.is_league_admin()','execute')
+ then raise exception 'Admin predicate security settings differ from audit'; end if;
+ if not exists(select from pg_attribute where attrelid='public.player_stats'::regclass
+ and attname='points' and attgenerated='s' and atttypid='integer'::regtype)
+ then raise exception 'Expected stored generated integer points'; end if;
+ if exists(select from public.player_stats where points is distinct from one_pm + 2*two_pm)
+ then raise exception 'Existing points differ from the league formula'; end if;
  if (select prorettype from pg_proc where oid='public.is_league_admin()'::regprocedure)
  is distinct from 'boolean'::regtype then raise exception 'Expected boolean is_league_admin()'; end if;
+ if not has_function_privilege('authenticated','public.is_league_admin()','execute')
+ or (select proretset from pg_proc where oid='public.is_league_admin()'::regprocedure)
+ then raise exception 'Expected an authenticated scalar admin predicate'; end if;
  if exists(select from pg_roles where rolname in ('anon','authenticated') and (rolsuper or rolbypassrls))
  then raise exception 'Unsafe API role'; end if;
  for c in select * from (values
  ('games','id','uuid'),('games','game_date','date'),('games','completed','bool'),
- ('games','game_number','int2 int4 int8'),('players','id','uuid int2 int4 int8'),
+ ('games','game_number','int2 int4 int8'),('players','id','uuid'),('league_admins','user_id','uuid'),('games','duration_minutes','int4'),
  ('players','name','text varchar'),('players','active','bool'),('players','jersey_number','int2 int4 int8'),
  ('player_stats','game_id','uuid'),('player_stats','team','text varchar')
  ) v(tbl,col,types)
@@ -28,11 +47,15 @@ begin
  then raise exception 'Player ID types must match'; end if;
  if not exists(select from pg_attribute where attrelid='public.players'::regclass and attname='id'
  and (atthasdef or attidentity<>'')) then raise exception 'Player ID needs a default'; end if;
- foreach t in array array['players','games','player_stats'] loop
+ foreach t in array array['players','games','player_stats','league_admins'] loop
  if not (select relrowsecurity from pg_class where oid=('public.'||t)::regclass)
  then raise exception 'Review and enable RLS on % before migration',t; end if;
  -- Clients use gated RPCs for writes after cutover.
- execute format('revoke insert,update,delete,truncate,trigger,references on public.%I from public,anon,authenticated',t);
+ execute format('revoke all privileges on public.%I from public,anon,authenticated',t);
+ execute format('revoke truncate,trigger,references,maintain on public.%I from service_role',t);
+ if t <> 'league_admins' then
+ execute format('grant select on public.%I to anon, authenticated',t);
+ end if;
  foreach r in array array['anon','authenticated'] loop
  if has_any_column_privilege(r,'public.'||t,'INSERT,UPDATE') or
  has_table_privilege(r,'public.'||t,'DELETE,TRUNCATE') then
@@ -40,13 +63,19 @@ begin
  end loop;
  end loop;
 end $$;
+-- The audited postgres defaults give browser roles TRUNCATE even with RLS.
+-- Limit this change to future postgres-created public tables. Do not alter managed owners.
+alter default privileges for role postgres in schema public
+ revoke all on tables from public,anon,authenticated;
+alter default privileges for role postgres in schema public
+ revoke truncate,trigger,references,maintain on tables from service_role;
 alter table public.games add column bd_removed_at timestamptz;
 create policy bd_visible_games on public.games as restrictive for select to anon,authenticated
 using(completed and bd_removed_at is null);
 create policy bd_visible_stats on public.player_stats as restrictive for select to anon,authenticated
 using(exists(select from public.games g where g.id=player_stats.game_id and g.completed and g.bd_removed_at is null));
 alter table public.players add column bd_photo text;
-create table public.bd_commissioners(user_id uuid primary key references auth.users(id));
+create table public.bd_commissioners(user_id uuid primary key references public.league_admins(user_id) on delete cascade);
 alter table public.bd_commissioners enable row level security;
 revoke all on public.bd_commissioners from public, anon, authenticated;
 create table public.bd_awards(
@@ -106,6 +135,8 @@ begin
  values(gid,r.player_id,r.team,r.one_pm,r.one_pa,r.two_pm,r.two_pa,r.rebounds,r.assists,r.steals,r.blocks,r.turnovers);
  end if;
  end loop;
+ if exists(select from public.player_stats where game_id=gid and points is distinct from one_pm+2*two_pm)
+ then raise exception 'Generated score mismatch'; end if;
 end $$;
 
 create function public.bd_publish(gid uuid,played date,number_in_day integer,lines jsonb)
@@ -116,7 +147,7 @@ begin
  perform pg_advisory_xact_lock(271227,number_in_day);
  if exists(select from public.games where id=gid or (game_date=played and game_number=number_in_day))
  then raise exception 'Game already exists. Refresh and verify before discarding draft.'; end if;
- insert into public.games(id,game_date,game_number,completed) values(gid,played,number_in_day,false);
+ insert into public.games(id,game_date,game_number,completed,duration_minutes) values(gid,played,number_in_day,false,12);
  perform public.bd_lines(gid,lines,false);
  update public.games set completed=true where id=gid;
 end $$;
@@ -168,4 +199,23 @@ end $$;
 revoke execute on function public.bd_lines(uuid,jsonb,boolean) from public,anon,authenticated;
 revoke execute on function public.bd_removed_games,public.bd_remove_game,public.bd_player,public.bd_publish,public.bd_correct,public.bd_commissioner,public.bd_approve from public,anon;
 grant execute on function public.bd_removed_games,public.bd_remove_game,public.bd_player,public.bd_publish,public.bd_correct,public.bd_commissioner,public.bd_approve to authenticated;
+-- Fail closed on inherited grants, unexpected default ACLs or exposed private tables.
+do $$
+declare r text; t text;
+begin
+ foreach r in array array['anon','authenticated'] loop
+ if has_schema_privilege(r,'public','CREATE') then raise exception 'Unexpected schema creation rights for %',r; end if;
+ foreach t in array array['players','games','player_stats','league_admins','bd_awards','bd_commissioners'] loop
+ if has_any_column_privilege(r,'public.'||t,'INSERT,UPDATE,REFERENCES')
+ or has_table_privilege(r,'public.'||t,'DELETE,TRUNCATE,TRIGGER,MAINTAIN')
+ or (t in ('league_admins','bd_commissioners') and has_any_column_privilege(r,'public.'||t,'SELECT'))
+ then raise exception 'Unexpected privileges for % on %',r,t; end if;
+ end loop;
+ if has_function_privilege(r,'public.bd_lines(uuid,jsonb,boolean)','EXECUTE')
+ or (r='anon' and exists(select from pg_proc where pronamespace='public'::regnamespace
+ and left(proname,3)='bd_' and has_function_privilege(r,oid,'EXECUTE')))
+ then raise exception 'Unexpected RPC access for %',r; end if;
+ end loop;
+end $$;
+notify pgrst, 'reload schema';
 commit;

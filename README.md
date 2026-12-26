@@ -4,18 +4,7 @@ Static Vercel site. Serve the repository root with `python3 -m http.server 8137 
 
 ## Before merging or publishing
 
-1. Review a backup and test on a separate Supabase staging copy first. The live schema was unavailable during implementation. In a staging checkout point the client in app.js at staging using **only** its publishable key. The default configuration targets the existing project, including on Vercel previews. Do not use a preview to test writes against live data.
-2. Check the actual schema against migrations/001_league.sql. It assumes public.games has a UUID id, date game_date, integer game_number and boolean completed. public.players needs a generated id, name, integer jersey_number and boolean active. public.player_stats needs the existing matching foreign keys, team (Black/White), nine integer counters and one row per game/player. Additional required columns need defaults. Confirm no conflicting bd_* objects. Check public.is_league_admin() returns a boolean based on auth.uid() even inside security-definer functions. Verify its definition and the function owner's privileges before granting access.
-3. Audit existing grants and RLS using the dashboard. Public reads must allow the roster, completed games and only statistics of completed games. Anonymous users and non-admin accounts must have no direct write access. Confirm the existing admin membership source is protected. Stop if these conditions fail. The migration preserves all existing policies and does not repair permissive policies. Filtering on the client does not secure raw data.
-4. After review, run **migrations/001_league.sql** once manually in the Supabase SQL editor. It adds a nullable photo column, two RLS tables and restricted RPCs in one transaction. Existing rows are retained. This migration requires existing RLS and switches client writes to RPCs. Schedule a scoring pause for cutover. See [Release checklist](RELEASE.md). Photos are cropped to 192px JPEGs and stored in the roster as data URLs. No storage bucket required. Existing public statistics can load without the migration. New admin writes and awards require it.
-5. Use the SQL editor to designate an existing authorized admin as commissioner. Replace the placeholder with their actual Supabase Auth user UUID. No browser account can grant this role through the new functions.
-
-```sql
-insert into public.bd_commissioners(user_id)
-values ('<authorized-admin-uuid>'::uuid) on conflict do nothing;
-```
-
-6. In staging, test anonymous, authenticated non-admin, admin and commissioner access, publication and correction on staging-only records. Verify direct REST access and login/logout with the real policies. Confirm Auth's site and allowed redirect URLs match the intended site. Review production changes separately before applying SQL or merging. For rollback follow RELEASE.md. The old frontend cannot publish with the tightened grants.
+Use [RELEASE.md](RELEASE.md) for the audit findings, staging checks, commissioner assignment and release sequence. The original project is the default in app.js, including branch previews. Never test writes on that project. The migration disables direct writes by browser roles, including the original scorekeeper. Use the new RPC-based client after cutover.
 
 ## League rules and operations
 
@@ -30,8 +19,10 @@ Run from the repository root with Node 22+ and the static server running. PGlite
 ```sh
 node --test tests/stats.test.mjs
 testdir=$(mktemp -d)
-npm install --prefix "$testdir" @electric-sql/pglite@0.6.4
-cp tests/database.mjs "$testdir/"
+npm install --prefix "$testdir" @electric-sql/pglite@0.6.4 pg@8.23.1
+cp tests/database.mjs tests/native.mjs "$testdir/"
 node "$testdir/database.mjs"
-python3 tests/browser.py
+BD_CAPTURE="$testdir/requests.json" python3 tests/browser.py
+# Optional replay on a fresh private PostgreSQL 17 cluster. Set the local bin path first.
+BD_CAPTURE="$testdir/requests.json" BD_TEST_PGBIN=/path/to/postgres/bin node "$testdir/native.mjs"
 ```
