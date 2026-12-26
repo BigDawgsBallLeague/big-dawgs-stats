@@ -518,31 +518,30 @@ function profile(p, pool) {
       : empty("No published records."))
   );
 }
-// The preview reads the two public roster fields without a user session.
-// Keep production identities out of staging score sheets and admin forms.
-let publicRoster;
-async function readRoster(){
-  publicRoster = null;
-  try {
-    const response = await fetch("https://fxmuwlkkhcqmzsuuiwiu.supabase.co/rest/v1/players?select=name,jersey_number&order=jersey_number.asc", {
-      headers: {apikey:"sb_publishable_XACYQln__PGmxZQUVA064w_ZtHlqziQ"}, credentials:"omit", redirect:"error", signal:AbortSignal.timeout(10000)
-    });
-    if (!response.ok) throw Error();
-    const data = await response.json();
-    if(!Array.isArray(data)) throw Error();
-    publicRoster=data;
-  } catch {
-    publicRoster=false;
-  }
-  if(location.hash==="#players")render();
+// Preserve the staging UUIDs and existing practice games. Swap unused test
+// numbers in both directions so form edits respect the database unique key.
+const practiceRoster = [
+  [1, "kashmann", 1], [2, "Vevek", 0], [3, "flash", 3],
+  [4, "C", 4], [5, "V.Moorthy", 5], [6, "Toolie", 15],
+  [7, "Big Dawg CEO", 7], [8, "SK", 20], [9, "Pacman", 9],
+  [10, "Smitty", 23], [11, "Jai", 11], [12, "Janahan", 28],
+  [13, "HC", 13], [14, "M&M", 35],
+];
+const numberSwap = new Map();
+for (const [slot, , jersey] of practiceRoster) {
+  numberSwap.set(slot, jersey);
+  numberSwap.set(jersey, slot);
+}
+const swapJersey = n => numberSwap.get(n) ?? n;
+function practicePlayer(p) {
+  const match = practiceRoster.find(([slot])=>p.name === "Test Player " + slot);
+  return {...p, name:match?.[1] ?? p.name, jersey_number:swapJersey(p.jersey_number)};
 }
 function directory(){
-  if(publicRoster===undefined)readRoster();
-  const cards=publicRoster===null ? empty("Loading league roster…")
-    : publicRoster===false ? '<div class="empty">Couldn’t load the league roster. <button id="retryRoster">Try again</button></div>'
-    : !publicRoster.length ? empty("No players on the league roster yet.")
-    : grid(publicRoster.map(p=>`<article class="card roster-card"><strong>#${esc(p.jersey_number)}</strong><h3>${esc(p.name)}</h3></article>`));
-  return cards + (players.length ? `<details><summary>Test player profiles</summary><p>Practice stats stay separate from the league roster.</p>${grid(players.map(p=>`<article class="card">${person(p.id)}</article>`))}</details>` : "");
+  if (!players.length) return empty(loaded ? "No players available." : "Loading roster…");
+  const cards=players.map(p=>`<a class="card roster-card" href="${link(p.id)}">${avatar(p)}<strong>#${esc(p.jersey_number)}</strong><h3>${esc(p.name)}</h3></a>`);
+  if(players.length===14) cards.push(`<article class="card"><small>Player 15</small><h3>TBD</h3>${authorized?'<a href="#admin/tbd" class="primary">Edit</a>':''}</article>`);
+  return grid(cards);
 }
 function render() {
   const [route = "home", id] = location.hash.slice(1).split("/"),
@@ -602,7 +601,7 @@ $("page").onchange = (e) => {
   }
 };
 $("page").onclick = (e) => {
-  if(e.target.id==="retryRoster"){readRoster(); render(); return;}
+
   const { avg, sort: k } = e.target.dataset;
   if (avg || k) {
     const x = document.querySelector(".scroll")?.scrollLeft || 0;
@@ -647,7 +646,7 @@ async function load() {
     db.from("bd_awards").select("*").order("approved_at", { ascending: false }),
   ]);
   if (token !== epoch) return;
-  players = ps;
+  players = ps.map(practicePlayer).sort((a,b)=>a.jersey_number-b.jersey_number);
   games = gs;
 
   awards = aw.data;
@@ -771,6 +770,13 @@ function office() {
 <details class="card"><summary>Deleted games</summary><button id="listDeleted">Show deleted games</button><div id="deleted"></div></details>
 <details class="card"><summary>Review awards</summary>${filter(awardMonth, "awardPeriod")}<p>Requires two eligible players and a unique positive lead. Approval is manual. Review again after corrections.</p><div id="review"></div></details>`;
   review();
+  if(location.hash==="#admin/tbd" && players.length===14){
+    const form=document.querySelector(".playerForm");
+    form.closest("details").open=true;
+    form.querySelector("h3").textContent="Player 15 · TBD";
+    form.elements.display.placeholder="Player name";
+    requestAnimationFrame(()=>form.scrollIntoView({block:"start"}));
+  }
 }
 $("roster").onchange = (e) => {
   for (const input of document.querySelectorAll("[data-team]"))
@@ -919,18 +925,21 @@ $("management").onsubmit = (e) => {
           }),
         );
       } else {
+        if(players.some(p=>String(p.id)!==id && p.jersey_number===Number(data.get("jersey"))))
+          throw Error("That jersey number is taken. Choose another.");
         const file = data.get("photo");
         check(
           await db.rpc("bd_player", {
             pid: id || null,
             display_name: data.get("display"),
-            jersey: +data.get("jersey"),
+            jersey: swapJersey(+data.get("jersey")),
             enabled: data.has("active"),
             picture: file.size ? await photo(file) : null,
           }),
         );
       }
       await load();
+      if(location.hash==="#admin/tbd" && !id && form.classList.contains("playerForm")) location.hash="players";
       $("status").textContent = "Saved";
     } finally {
       busy = false;
