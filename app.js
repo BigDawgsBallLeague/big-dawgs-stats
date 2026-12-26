@@ -11,8 +11,8 @@ import {
 let db;
 const connect = (createClient) =>
     createClient(
-      "https://fxmuwlkkhcqmzsuuiwiu.supabase.co",
-      "sb_publishable_XACYQln__PGmxZQUVA064w_ZtHlqziQ",
+      "https://pxkxkyvuwurmadloxzqx.supabase.co",
+      "sb_publishable_IjLr28uzubADJsEDR4GhHA_EG3EezcA",
     ),
   $ = (x) => document.getElementById(x),
   fields = [
@@ -34,7 +34,7 @@ let players = [],
   busy = false,
   authorized = false;
 try {
-  draft = JSON.parse(localStorage.getItem("bd-draft"));
+  draft = JSON.parse(localStorage.getItem("bd-staging-draft"));
 } catch {}
 const esc = (x) =>
     String(x).replace(
@@ -61,8 +61,27 @@ const esc = (x) =>
         e.message || "Unable to connect to league data.";
     }
   },
-  save = () => localStorage.setItem("bd-draft", JSON.stringify(draft));
-$("date").value = new Date().toLocaleDateString("sv-SE");
+  save = () => localStorage.setItem("bd-staging-draft", JSON.stringify(draft));
+$("date").value = "2026-12-27";
+$("quick").onclick = () => run(async () => {
+  if (!authorized || draft || busy) return;
+  busy = true;
+  try {
+    const ids = players.filter(p=>p.active).slice(0,10).map(p=>String(p.id));
+    if(ids.length!==10) throw Error("Activate at least 10 players to start.");
+    const removed=check(await db.rpc("bd_removed_games"));
+    const date="2026-12-27";
+    $("date").value=date;
+    $("num").value=1+Math.max(0,...[...games,...removed].filter(g=>g.game_date===date).map(g=>Number(g.game_number)));
+    for(const input of document.querySelectorAll("[data-team]")){
+      const i=ids.indexOf(input.value);
+      input.disabled=false;
+      input.checked=i>=0 && input.dataset.team===teams[i<5?0:1];
+    }
+    $("start").click();
+    $("live").scrollIntoView();
+  } finally {busy=false}
+});
 $("start").onclick = () =>
   run(async () => {
     if (!authorized) return;
