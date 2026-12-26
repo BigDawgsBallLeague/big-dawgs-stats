@@ -1,12 +1,117 @@
-<!doctype html><html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Big Dawgs Ball League</title><style>body{background:#17171b;color:white;font:16px system-ui;margin:20px}h1{color:#e1a0b5}button,input{font:inherit;padding:12px;margin:4px;border-radius:8px}section{padding:16px;background:#29292f;margin:12px 0;border-radius:12px}.teams{display:grid;grid-template-columns:1fr 1fr;gap:12px}.White{background:white;color:black}.Black{background:black;color:white}.team{padding:12px;border-radius:10px}.sel{outline:4px solid #a44a69}table{border-collapse:collapse;white-space:nowrap}td,th{padding:8px;border-bottom:1px solid #777}.scroll{overflow:auto}button{appearance:none;border:1px solid #555;background:#39393f;color:white;font-weight:650;touch-action:manipulation}button[data-act]{min-height:54px}button[data-act="0"],button[data-act="2"],#finish,#start{background:#78334b} .White button{background:#e8e8e8;color:#111}.Black button{background:#303030}.team button{display:block;width:calc(100% - 8px);text-align:left}.clock{text-align:center;font-size:38px;font-weight:bold;font-variant-numeric:tabular-nums}.actions{display:grid;grid-template-columns:repeat(3,1fr)}#live h2{margin:0 0 8px}#live h3{color:#e1a0b5}body.playing #roster,body.playing #start,body.playing #date,body.playing #num{display:none}body.playing>section:not(#admin){display:none}body.playing>h1{font-size:20px;margin:0}body.playing>p{margin:4px}@media(min-width:800px){#live .teams{grid-column:1}#live .team button{padding:8px}#live .actions{grid-template-columns:repeat(3,1fr)}#live .scroll{max-height:220px}}</style><h1>BIG DAWGS BALL LEAGUE</h1><p>2026–27 · Statistics</p><p id="status" role="status"></p><section><input id="email" placeholder="Admin email" type="email"><input id="pw" placeholder="Password" type="password"><button id="login">Sign in</button><button id="logout">Sign out</button></section><section id="admin" hidden><input id="date" type="date"><input id="num" type="number" min="1" value="1"><div id="roster" class="teams"></div><button id="start">Start game</button><div id="live"></div></section><section><h2>Leaderboard</h2><input id="month" type="month"><button id="all">All season</button><button id="refresh">Refresh</button><div id="leaders" class="scroll"></div></section><section><h2>Game history</h2><div id="history"></div></section><script type="module">
-import {createClient} from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
-const db=createClient('https://fxmuwlkkhcqmzsuuiwiu.supabase.co','sb_publishable_XACYQln__PGmxZQUVA064w_ZtHlqziQ'),$=x=>document.getElementById(x),fields=['one_pm','one_pa','two_pm','two_pa','rebounds','assists','steals','blocks','turnovers'],teams=['Black','White'];let players=[],games=[],stats=[],draft=null,selected=null,busy=false,authorized=false;try{draft=JSON.parse(localStorage.getItem('bd-draft'))}catch{}const esc=x=>String(x).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),name=id=>players.find(p=>p.id===id)?.name||id,pts=r=>r.one_pm+2*r.two_pm,score=(rs,t)=>rs.filter(r=>r.team===t).reduce((s,r)=>s+pts(r),0),check=r=>{if(r.error)throw Error(r.error.message);return r.data},run=async f=>{try{await f()}catch(e){$('status').textContent=e.message}},save=()=>localStorage.setItem('bd-draft',JSON.stringify(draft));$('date').value=new Date().toLocaleDateString('en-CA');
-async function auth(){let s=check(await db.auth.getSession());authorized=!!s.session&&check(await db.rpc('is_league_admin'));$('admin').hidden=!authorized}
-async function load(){players=check(await db.from('players').select('*').order('jersey_number'));games=check(await db.from('games').select('*').eq('completed',true).order('game_date',{ascending:false}));stats=[];for(let i=0;;i+=500){let a=check(await db.from('player_stats').select('*').order('game_id').order('player_id').range(i,i+499));stats.push(...a);if(a.length<500)break}$('roster').innerHTML=teams.map(t=>'<div><h3>'+t+'</h3>'+players.filter(p=>p.active).map(p=>'<label style="display:block"><input type="checkbox" data-team="'+t+'" value="'+p.id+'">#'+p.jersey_number+' '+esc(p.name)+'</label>').join('')+'</div>').join('');render();live()}
-$('start').onclick=()=>run(async()=>{if(draft)throw Error('Finish current game first');let a=[...document.querySelectorAll('[data-team]:checked')];if(a.length!==10||a.filter(x=>x.dataset.team==='Black').length!==5||new Set(a.map(x=>x.value)).size!==10)throw Error('Choose five different players per team');if(!$('date').value||!Number.isInteger(+$('num').value)||+$('num').value<1)throw Error('Enter valid date and game number');draft={id:crypto.randomUUID(),date:$('date').value,num:+$('num').value,rows:a.map(x=>({player_id:x.value,team:x.dataset.team,...Object.fromEntries(fields.map(f=>[f,0]))})),events:[]};save();live()});
-const actions=[['1PT MADE',['one_pm','one_pa']],['1PT MISS',['one_pa']],['2PT MADE',['two_pm','two_pa']],['2PT MISS',['two_pa']],['REB',['rebounds']],['AST',['assists']],['STL',['steals']],['BLK',['blocks']],['TO',['turnovers']]];
-function live(){document.body.classList.toggle('playing',!!draft&&authorized);if(!draft){$('live').innerHTML='';return}if(!draft.rows.some(r=>r.player_id===selected))selected=draft.rows[0].player_id;$('live').innerHTML='<div class="clock" id="clock">12:00</div><div style="text-align:center"><button id="clockstart">Start clock</button></div><div class="teams">'+teams.map(t=>'<div class="team '+t+'"><h2>'+t+' '+score(draft.rows,t)+'</h2>'+draft.rows.filter(r=>r.team===t).map(r=>'<button data-player="'+r.player_id+'" class="'+(selected===r.player_id?'sel':'')+'">'+esc(name(r.player_id))+' '+pts(r)+'</button>').join('')+'</div>').join('')+'</div><h3>'+esc(name(selected))+'</h3><div class="actions">'+actions.map((a,i)=>'<button data-act="'+i+'">'+a[0]+'</button>').join('')+'</div><button id="undo">Undo</button><button id="finish">Publish game</button><button id="discard">Discard draft</button><div class="scroll">'+box(draft.rows)+'</div>';$('clockstart').onclick=()=>{if(!draft.deadline){draft.deadline=Date.now()+720000;save();tick()}};tick();document.querySelectorAll('[data-player]').forEach(b=>b.onclick=()=>{selected=b.dataset.player;live()});document.querySelectorAll('[data-act]').forEach(b=>b.onclick=()=>{if(busy)return;let fs=actions[+b.dataset.act][1];fs.forEach(f=>draft.rows.find(r=>r.player_id===selected)[f]++);draft.events.push({id:selected,fs});save();live()});$('undo').onclick=()=>{if(busy)return;let e=draft.events.pop();if(e){e.fs.forEach(f=>draft.rows.find(r=>r.player_id===e.id)[f]--);save();live()}};$('discard').onclick=()=>{if(!busy&&confirm('Discard draft?')){draft=null;save();live()}};$('finish').onclick=()=>run(async()=>{if(busy||!authorized||!confirm('Publish game?'))return;busy=true;try{check(await db.from('games').upsert({id:draft.id,game_date:draft.date,game_number:draft.num,completed:false}));check(await db.from('player_stats').upsert(draft.rows.map(r=>({...r,game_id:draft.id}))));check(await db.from('games').update({completed:true}).eq('id',draft.id));draft=null;save();await load();$('status').textContent='Game published'}finally{busy=false}})}
-function tick(){if(!draft||!$('clock'))return;let s=draft.deadline?Math.max(0,Math.ceil((draft.deadline-Date.now())/1000)):720;$('clock').textContent=String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0');$('clockstart').disabled=!!draft.deadline;$('clockstart').textContent=draft.deadline?(s?'Clock running':'Time expired'):'Start clock'}setInterval(tick,250);function table(h,rs){return '<table><tr>'+h.map(x=>'<th>'+x+'</th>').join('')+'</tr>'+rs.map(r=>'<tr>'+r.map(x=>'<td>'+esc(x)+'</td>').join('')+'</tr>').join('')+'</table>'}function box(rs){return table(['Player','Team','PTS','FG','2PT','REB','AST','STL','BLK','TO'],rs.map(r=>[name(r.player_id),r.team,pts(r),(r.one_pm+r.two_pm)+'/'+(r.one_pa+r.two_pa),r.two_pm+'/'+r.two_pa,r.rebounds,r.assists,r.steals,r.blocks,r.turnovers]))}
-function render(){let gs=games.filter(g=>!$('month').value||g.game_date.startsWith($('month').value)),rs=stats.filter(r=>gs.some(g=>g.id===r.game_id));$('leaders').innerHTML=table(['Player','GP','W','L','PPG','RPG','APG','SPG','BPG','TOPG','FG%'],players.map(p=>{let a=rs.filter(r=>r.player_id===p.id),n=a.length,sum=f=>a.reduce((s,r)=>s+f(r),0),avg=f=>n?(sum(f)/n).toFixed(1):'—',w=0,l=0;for(let r of a){let g=rs.filter(x=>x.game_id===r.game_id),d=score(g,r.team)-score(g,teams.find(t=>t!==r.team));w+=d>0;l+=d<0}let att=sum(r=>r.one_pa+r.two_pa);return [p.name,n,w,l,avg(pts),...fields.slice(4).map(f=>avg(r=>r[f])),att?(100*sum(r=>r.one_pm+r.two_pm)/att).toFixed(1):'—']}).sort((a,b)=>(+b[4]||0)-(+a[4]||0)));$('history').innerHTML=gs.map(g=>{let a=rs.filter(r=>r.game_id===g.id);return '<details><summary>'+g.game_date+' · Game '+g.game_number+' · Black '+score(a,'Black')+' – '+score(a,'White')+' White</summary><div class="scroll">'+box(a)+'</div></details>'}).join('')||'No games yet'}
-$('login').onclick=()=>run(async()=>{check(await db.auth.signInWithPassword({email:$('email').value,password:$('pw').value}));$('pw').value='';await auth();await load();$('status').textContent=authorized?'Admin signed in':'Not authorized'});$('logout').onclick=()=>run(async()=>{check(await db.auth.signOut());await auth();await load()});$('refresh').onclick=()=>run(load);$('month').onchange=render;$('all').onclick=()=>{$('month').value='';render()};run(async()=>{await auth();await load()});
-</script></html>
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#101013" />
+    <title>Big Dawgs Ball League</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header>
+      <div class="wrap bar">
+        <a href="#home" class="brand"
+          ><svg width="44" height="48" viewBox="0 0 48 52" aria-hidden="true">
+            <path
+              d="M3 3H45V34L24 49 3 34Z"
+              fill="#960d32"
+              stroke="white"
+              stroke-width="2"
+            />
+            <path
+              d="M11 10H37M12 34L24 42 36 34"
+              fill="none"
+              stroke="white"
+              stroke-width="2"
+            />
+            <text x="9" y="31" fill="white" style="font: 21px Anton">
+              BD
+            </text></svg
+          ><span>BIG DAWGS<small>BALL LEAGUE</small></span></a
+        >
+        <nav></nav>
+        <a class="access" href="#admin"
+          ><svg
+            width="15"
+            height="15"
+            viewBox="0 0 20 20"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+          >
+            <rect x="3" y="9" width="14" height="10" rx="2" />
+            <path d="M6 9V6a4 4 0 0 1 8 0v3" />
+          </svg>
+          Admin</a
+        >
+      </div>
+    </header>
+    <main class="wrap">
+      <div id="status" role="status"></div>
+      <div id="page"></div>
+      <section id="admin" hidden>
+        <div class="row">
+          <h1>League office</h1>
+          <button id="logout">Sign out</button>
+        </div>
+        <form id="login" class="card">
+          <p>Use your official league account.</p>
+          <h2>Sign in to try scorekeeping</h2>
+          <label
+            >Email<input
+              required
+              type="email"
+              id="email"
+              autocomplete="username" /></label
+          ><label
+            >Password<input
+              required
+              type="password"
+              id="pw"
+              autocomplete="current-password" /></label
+          ><button class="primary">Sign in</button>
+        </form>
+        <button id="recover" type="button" hidden>Email me a reset link</button>
+        <form id="resetForm" hidden class="card">
+          <h2>Choose a new password</h2>
+          <p id="account"></p>
+          <label
+            >New password
+            <input
+              id="newPassword"
+              type="password"
+              required
+              minlength="8"
+              autocomplete="new-password"
+          /></label>
+          <label
+            >Confirm password
+            <input
+              id="confirmPassword"
+              type="password"
+              required
+              minlength="8"
+              autocomplete="new-password"
+          /></label>
+          <button class="primary">Save password</button>
+          <p id="resetMessage" role="status"></p>
+        </form>
+        <div id="office" hidden>
+          <div id="setup" class="card">
+            <h2>New game</h2>
+            <label>Game date <input type="date" id="date" /></label>
+            <label
+              >Game number <input type="number" min="1" id="num" value="1"
+            /></label>
+            <div id="roster" class="teams"></div>
+            <button class="primary" id="start">Start game</button>
+          </div>
+          <div id="live"></div>
+          <div id="management"></div>
+        </div>
+      </section>
+    </main>
+    <footer class="wrap">BIG DAWGS BALL LEAGUE &nbsp; / &nbsp; 2026–27</footer>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>
